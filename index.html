@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>GDPS Leaflet Time Demo</title>
+        <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+        <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet-timedimension@1.1.1/dist/leaflet.timedimension.control.min.css" />
+        <style>
+            html, body { height: 100%; margin: 0; font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0b121c; color: #f2f7ff; }
+            #map { height: 100vh; width: 100%; position: relative; z-index: 0; }
+            .controls {
+                position: absolute;
+                top: 14px;
+                left: 14px;
+                z-index: 1000;
+                width: min(470px, calc(100vw - 28px));
+                background: rgba(8, 18, 34, 0.92);
+                border: 1px solid rgba(255,255,255,0.08);
+                box-shadow: 0 24px 60px rgba(0,0,0,0.35);
+                border-radius: 16px;
+                padding: 16px;
+                backdrop-filter: blur(14px);
+            }
+            .controls .section-title {
+                font-size: 0.95rem;
+                letter-spacing: 0.01em;
+                text-transform: uppercase;
+                opacity: 0.85;
+                margin-bottom: 10px;
+            }
+            .controls .row {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 10px;
+                align-items: center;
+                margin-top: 12px;
+            }
+            .controls .row.top { margin-top: 0; }
+            .controls label, .controls select, .controls input, .controls button { font-size: 0.95rem; color: #f2f7ff; }
+            .controls select, .controls input {
+                min-width: 120px;
+                flex: 1 1 140px;
+                border: 1px solid rgba(255,255,255,0.12);
+                border-radius: 12px;
+                background: rgba(255,255,255,0.06);
+                padding: 10px 12px;
+                color: #f8fbff;
+                outline: none;
+                transition: border-color 0.2s ease, box-shadow 0.2s ease;
+            }
+            .controls select:focus, .controls input:focus {
+                border-color: rgba(85, 150, 255, 0.9);
+                box-shadow: 0 0 0 4px rgba(77, 126, 255, 0.14);
+            }
+            .controls button {
+                border: none;
+                border-radius: 12px;
+                background: linear-gradient(135deg, #3b76ff, #2f5be0);
+                color: #ffffff;
+                padding: 10px 16px;
+                cursor: pointer;
+                box-shadow: 0 12px 24px rgba(30, 60, 120, 0.24);
+                transition: transform 0.18s ease, background 0.2s ease;
+            }
+            .controls button:hover { transform: translateY(-1px); background: linear-gradient(135deg, #5c8dff, #4170e4); }
+            .controls button:active { transform: translateY(0); }
+            .controls input[type="checkbox"] { width: auto; margin-right: 6px; }
+            .controls small { color: rgba(230, 240, 255, 0.7); }
+            #legend {
+                position: absolute;
+                right: 14px;
+                top: 14px;
+                z-index: 1000;
+                width: 180px;
+                background: rgba(8, 18, 34, 0.92);
+                border: 1px solid rgba(255,255,255,0.08);
+                box-shadow: 0 24px 60px rgba(0,0,0,0.35);
+                border-radius: 16px;
+                padding: 12px;
+                backdrop-filter: blur(14px);
+            }
+            #legend img { display: block; width: 100%; height: auto; }
+            .leaflet-control-timedimension, .leaflet-control-timecontrol {
+                z-index: 1002 !important;
+                max-width: 420px;
+                overflow: hidden;
+                white-space: nowrap;
+            }
+        </style>
+    </head>
+    <body>
+        <div id="map"></div>
+
+        <div class="controls">
+            <div class="section-title">GDPS & Alerts</div>
+            <div class="row top">
+                <label for="layerSelect"><strong>Layer</strong></label>
+                <select id="layerSelect">
+                    <option value="GDPS_15km_PrecipType-Significant1h">PrecipType Significant (1h)</option>
+                    <option value="GDPS_15km_Precip-Accum1h">Precip Accum (1h)</option>
+                    <option value="GDPS_15km_Rain-Accum1h">Rain Accum (1h)</option>
+                    <option value="GDPS_15km_AirTemp_2m">Air Temperature (2 m)</option>
+                    <option value="GDPS_15km_Pressure_MSL">Mean Sea Level Pressure</option>
+                </select>
+            </div>
+            <div class="row">
+                <button id="exportBtn">Open GetMap</button>
+                <button id="legendBtn">Open Legend</button>
+            </div>
+            <div class="row">
+                <label><input type="checkbox" id="alertsToggle"> Show Current Alerts</label>
+            </div>
+        </div>
+
+        <div id="legend"><div class="section-title">Legend</div><img id="legend-img" src="" alt="legend"/></div>
+
+        <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+        <script src="https://cdn.jsdelivr.net/npm/iso8601-js-period@0.2.1/iso8601.min.js"></script>
+        <script src="https://cdn.jsdelivr.net/npm/leaflet-timedimension@1.1.1/dist/leaflet.timedimension.min.js"></script>
+        <script src="https://unpkg.com/geotiff/dist/geotiff.browser.min.js"></script>
+        <script src="https://unpkg.com/georaster/dist/georaster.browserify.min.js"></script>
+        <script src="https://unpkg.com/georaster-layer-for-leaflet/dist/georaster-layer-for-leaflet.min.js"></script>
+
+        <script>
+            const wmsBase = 'https://geo.weather.gc.ca/geomet';
+
+            const map = L.map('map', {
+                timeDimension: true,
+                timeDimensionControl: true,
+                timeDimensionOptions: {
+                    period: 'PT1H'
+                },
+                center: [56, -95],
+                zoom: 4
+            });
+
+            // Create panes so we can put labels above the WMS overlay
+            map.createPane('alertsPane');
+            map.getPane('alertsPane').style.zIndex = 640;
+            map.getPane('alertsPane').style.pointerEvents = 'auto';
+
+            map.createPane('labelsPane');
+            map.getPane('labelsPane').style.zIndex = 650;
+            map.getPane('labelsPane').style.pointerEvents = 'none';
+
+            const base = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}{r}.png', { attribution: '© OpenStreetMap contributors' }).addTo(map);
+            // add labels-only tiles on top so city names remain visible
+            const labels = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_only_labels/{z}/{x}/{y}{r}.png', { pane: 'labelsPane', attribution: '' }).addTo(map);
+
+            // Create a pane for satellite COGs above overlays but below labels
+            map.createPane('satPane');
+            map.getPane('satPane').style.zIndex = 630;
+            map.getPane('satPane').style.pointerEvents = 'none';
+
+            // Add UI for loading GOES-19 COGs from AWS
+            const cogInput = document.createElement('div');
+            cogInput.className = 'row';
+            cogInput.innerHTML = `<input id="cogUrl" placeholder="Paste GOES-19 COG URL here"/> <button id="loadCog">Load GOES-19 COG</button>`;
+            document.querySelector('.controls').appendChild(cogInput);
+
+            // Auto-discover controls: product, date, hour and results
+            const discoverDiv = document.createElement('div');
+            discoverDiv.className = 'section';
+            discoverDiv.innerHTML = `
+                <div class="section-title">Auto-discover GOES-19 files (AWS S3)</div>
+                <div class="row top">
+                    <select id="productSelect">
+                        <option value="ABI-L2-CMIPF">ABI-L2-CMIPF</option>
+                        <option value="ABI-L1b-RadC">ABI-L1b-RadC</option>
+                        <option value="ABI-L1b-RadM">ABI-L1b-RadM</option>
+                    </select>
+                    <input id="discoverDate" type="date" />
+                    <select id="discoverHour">
+                        ${Array.from({length:24}).map((_,i)=>`<option value="${String(i).padStart(2,'0')}">${String(i).padStart(2,'0')}</option>`).join('')}
+                    </select>
+                    <button id="discoverBtn">Discover</button>
+                </div>
+                <div class="row">
+                    <select id="discoverResults" size="4"></select>
+                </div>
+                <div class="row">
+                    <button id="useDiscovered">Use selected URL</button>
+                </div>
+            `;
+            document.querySelector('.controls').appendChild(discoverDiv);
+
+            // Helper: compute day of year from date string
+            function dayOfYearFromDate(dateStr) {
+                const d = new Date(dateStr + 'T00:00:00Z');
+                const start = new Date(Date.UTC(d.getUTCFullYear(),0,1));
+                return String(Math.floor((d - start) / 86400000) + 1).padStart(3,'0');
+            }
+
+            document.getElementById('discoverBtn').addEventListener('click', async () => {
+                const product = document.getElementById('productSelect').value;
+                const date = document.getElementById('discoverDate').value;
+                const hour = document.getElementById('discoverHour').value;
+                if (!date) return alert('Choose a date for discovery');
+                const year = new Date(date).getUTCFullYear();
+                const doy = dayOfYearFromDate(date);
+                const prefix = `${product}/${year}/${doy}/${hour}/`;
+                const listUrl = `https://noaa-goes19.s3.amazonaws.com?list-type=2&prefix=${encodeURIComponent(prefix)}&max-keys=200`;
+                const sel = document.getElementById('discoverResults');
+                sel.innerHTML = '';
+                try {
+                    const res = await fetch(listUrl);
+                    if (!res.ok) throw new Error('Listing failed');
+                    const text = await res.text();
+                    const doc = new DOMParser().parseFromString(text, 'application/xml');
+                    const keys = Array.from(doc.getElementsByTagName('Key')).map(k=>k.textContent).filter(Boolean);
+                    if (keys.length === 0) {
+                        alert('No results for prefix: ' + prefix);
+                        return;
+                    }
+                    keys.forEach(k => {
+                        const url = 'https://noaa-goes19.s3.amazonaws.com/' + k;
+                        const opt = document.createElement('option');
+                        opt.value = url;
+                        opt.textContent = k.split('/').pop();
+                        sel.appendChild(opt);
+                    });
+                } catch (err) {
+                    console.error(err);
+                    alert('Failed to query S3. See console for details.');
+                }
+            });
+
+            document.getElementById('useDiscovered').addEventListener('click', () => {
+                const sel = document.getElementById('discoverResults');
+                if (!sel.value) return alert('Select a discovered entry first');
+                document.getElementById('cogUrl').value = sel.value;
+            });
+
+            let cogLayer = null;
+            document.getElementById('loadCog').addEventListener('click', async () => {
+                const url = document.getElementById('cogUrl').value.trim();
+                if (!url) return alert('Paste a COG URL from AWS');
+                try {
+                    // parseGeoraster will fetch and parse the COG (requires range requests support)
+                    const georaster = await parseGeoraster(url);
+                    if (cogLayer) map.removeLayer(cogLayer);
+                    cogLayer = new GeoRasterLayer({ georaster, pane: 'satPane', opacity: 1.0, resolution: 256 }).addTo(map);
+                    map.fitBounds(cogLayer.getBounds());
+                } catch (err) {
+                    console.error(err);
+                    alert('Failed to load COG. Ensure the URL is a public COG (AWS) and supports range requests. See README for examples.');
+                }
+            });
+
+            let current = null; // { wms, td }
+
+            function createTimeLayer(layerName) {
+                const wms = L.tileLayer.wms(wmsBase, {
+                    layers: layerName,
+                    format: 'image/png',
+                    transparent: true,
+                    version: '1.3.0',
+                    opacity: 0.85,
+                    attribution: 'ECCC GeoMet'
+                });
+                const td = L.timeDimension.layer.wms(wms, {
+                    updateTimeDimension: false,
+                    requestTimeFromService: false,
+                    cache: 1
+                });
+                return { wms, td };
+            }
+
+            function setLayer(layerName) {
+                if (current && current.td) { map.removeLayer(current.td); }
+                const obj = createTimeLayer(layerName);
+                obj.td.addTo(map);
+                current = obj;
+                // update legend
+                const legendUrl = `${wmsBase}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetLegendGraphic&FORMAT=image/png&LAYER=${encodeURIComponent(layerName)}`;
+                document.getElementById('legend-img').src = legendUrl;
+            }
+
+            // Initialize with first option
+            const select = document.getElementById('layerSelect');
+            setLayer(select.value);
+            select.addEventListener('change', (e) => setLayer(e.target.value));
+
+            // Export / GetMap button - opens WMS GetMap for current bbox and size
+            document.getElementById('exportBtn').addEventListener('click', () => {
+                if (!current) return alert('Layer not initialized');
+                const size = map.getSize();
+                const bbox = map.getBounds().toBBoxString(); // lon,min,lon,max
+                const layerName = select.value;
+                const url = `${wmsBase}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=${encodeURIComponent(layerName)}&CRS=EPSG:4326&BBOX=${bbox}&WIDTH=${size.x}&HEIGHT=${size.y}&FORMAT=image/png&TRANSPARENT=true`;
+                window.open(url, '_blank');
+            });
+
+            document.getElementById('legendBtn').addEventListener('click', () => {
+                const layerName = select.value;
+                const url = `${wmsBase}?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetLegendGraphic&FORMAT=image/png&LAYER=${encodeURIComponent(layerName)}`;
+                window.open(url, '_blank');
+            });
+
+            // Alerts layer (Current-Alerts)
+            const alertsLayer = L.tileLayer.wms(wmsBase, {
+                layers: 'Current-Alerts',
+                format: 'image/png',
+                transparent: true,
+                version: '1.3.0',
+                attribution: 'ECCC GeoMet',
+                pane: 'alertsPane'
+            });
+
+            const alertsLegend = `${wmsBase}?version=1.3.0&service=WMS&request=GetLegendGraphic&layer=Current-Alerts&format=image/png`;
+            document.getElementById('legend-img').src = alertsLegend;
+
+            const alertsToggle = document.getElementById('alertsToggle');
+            alertsToggle.addEventListener('change', (e) => {
+                if (e.target.checked) map.addLayer(alertsLayer); else map.removeLayer(alertsLayer);
+            });
+
+            // Popup for GetFeatureInfo on alerts layer — try JSON first, fall back to HTML
+            const infoPopup = L.popup({ maxWidth: 600 });
+            map.on('click', async function(e) {
+                if (!alertsToggle.checked) return;
+                if (typeof alertsLayer.getFeatureInfoUrl !== 'function') return;
+
+                // Try requesting JSON so we can extract a human-friendly description
+                try {
+                    const jsonUrl = alertsLayer.getFeatureInfoUrl(e.latlng, { info_format: 'application/json', feature_count: 10 });
+                    if (jsonUrl) {
+                        const r = await fetch(jsonUrl);
+                        const ctype = r.headers.get('content-type') || '';
+                        if (r.ok && ctype.includes('json')) {
+                            const data = await r.json();
+                            // Build a readable description from GeoJSON-like response
+                            let html = '';
+                            if (data.features && data.features.length) {
+                                data.features.forEach((f, idx) => {
+                                    html += `<div style="margin-bottom:8px;"><strong>Alert ${idx+1}</strong><div>`;
+                                    const props = f.properties || f;
+                                    // Preferred descriptive fields
+                                    const descKeys = ['description','Description','event','EVENT','headline','DETAILS','details','note'];
+                                    let usedDesc = false;
+                                    for (const k of descKeys) {
+                                        if (props[k]) {
+                                            html += `<div style="margin-top:4px">${props[k]}</div>`;
+                                            usedDesc = true;
+                                            break;
+                                        }
+                                    }
+                                    // If no preferred field, render properties table
+                                    if (!usedDesc) {
+                                        html += '<table style="border-collapse:collapse;font-size:12px">';
+                                        for (const key in props) {
+                                            if (!Object.prototype.hasOwnProperty.call(props, key)) continue;
+                                            const val = props[key];
+                                            html += `<tr><td style="padding:2px 6px;font-weight:600;border:1px solid #ddd">${key}</td><td style="padding:2px 6px;border:1px solid #ddd">${String(val)}</td></tr>`;
+                                        }
+                                        html += '</table>';
+                                    }
+                                    html += '</div></div>';
+                                });
+                            } else if (data && typeof data === 'object') {
+                                // Older JSON structures may return properties directly
+                                const props = data.properties || data;
+                                if (props) {
+                                    const desc = props.description || props.Description || props.event || props.headline;
+                                    if (desc) html = `<div>${desc}</div>`;
+                                    else {
+                                        html = '<table style="border-collapse:collapse;font-size:12px">';
+                                        for (const key in props) {
+                                            if (!Object.prototype.hasOwnProperty.call(props, key)) continue;
+                                            html += `<tr><td style="padding:2px 6px;font-weight:600;border:1px solid #ddd">${key}</td><td style="padding:2px 6px;border:1px solid #ddd">${String(props[key])}</td></tr>`;
+                                        }
+                                        html += '</table>';
+                                    }
+                                }
+                            }
+
+                            if (html && html.trim() !== '') {
+                                infoPopup.setLatLng(e.latlng).setContent(html).openOn(map);
+                                return;
+                            }
+                        }
+                    }
+                } catch (err) {
+                    console.warn('JSON GetFeatureInfo failed, falling back to HTML', err);
+                }
+
+                // Fallback: request HTML and show raw content
+                try {
+                    const htmlUrl = alertsLayer.getFeatureInfoUrl(e.latlng, { info_format: 'text/html', feature_count: 10 });
+                    if (!htmlUrl) return;
+                    const res = await fetch(htmlUrl);
+                    if (!res.ok) return;
+                    const html = await res.text();
+                    if (!html || html.trim() === '') return;
+                    infoPopup.setLatLng(e.latlng).setContent(html).openOn(map);
+                } catch (err) {
+                    // ignore
+                }
+            });
+        </script>
+    </body>
+</html>
